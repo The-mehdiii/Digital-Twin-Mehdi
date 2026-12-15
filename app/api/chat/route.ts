@@ -150,11 +150,16 @@ export async function POST(request: NextRequest) {
     const response = result.toDataStreamResponse({
       getErrorMessage: (error) => {
         console.error("Chat stream error:", error);
-        if (error instanceof Error && error.message) return error.message.slice(0, 180);
-        return ERROR_MESSAGES.API_ERROR;
+        const details = error as { message?: string; cause?: { message?: string }; responseBody?: string };
+        const message = [details?.message, details?.cause?.message, details?.responseBody]
+          .filter((part) => typeof part === "string" && part.length > 0)
+          .join(" — ")
+          .slice(0, 400);
+        return message || ERROR_MESSAGES.API_ERROR;
       },
     });
     const headers = new Headers(response.headers);
+    headers.set("X-Chat-Model", "openai/gpt-oss-120b");
     getRateLimitHeaders(rateLimitResult);
     if (ragSources.length > 0) {
       headers.set("X-RAG-Sources", JSON.stringify(ragSources));
