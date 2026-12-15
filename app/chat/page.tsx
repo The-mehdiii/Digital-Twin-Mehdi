@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { useChat } from "@ai-sdk/react";
@@ -32,6 +32,10 @@ export default function ChatPage() {
 
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string | undefined>(undefined);
+  // useChat reads `body` from a ref that only updates after render.
+  // A setState in the submit handler is too late, so the first message
+  // was sent with conversationId=undefined and the API rejected it.
+  const conversationIdRef = useRef<string | undefined>(undefined);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   // RAG sources returned from the API via X-RAG-Sources header
   const [ragSources, setRagSources] = useState<{ filename: string; score: number }[]>([]);
@@ -87,26 +91,31 @@ export default function ChatPage() {
     },
   });
 
+  const openConversation = useCallback((id: string, title: string) => {
+    conversationIdRef.current = id;
+    setActiveConversationId(id);
+    setConversations((prev) => {
+      if (prev.some((c) => c.id === id)) return prev;
+      return [{ id, title: title.substring(0, 40) || "New chat", timestamp: "just now" }, ...prev];
+    });
+  }, []);
+
   const handleSubmit = (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!input.trim() || isLoading) return;
 
-    // Create a new conversation if none is active
-    if (!activeConversationId || messages.length === 0) {
-      const newConvId = Date.now().toString();
-      setActiveConversationId(newConvId);
-      const newConv: Conversation = {
-        id: newConvId,
-        title: input.substring(0, 40),
-        timestamp: new Date().toLocaleDateString(),
-      };
-      setConversations((prev) => [newConv, ...prev]);
+    const convId = conversationIdRef.current ?? Date.now().toString();
+    if (!conversationIdRef.current) {
+      openConversation(convId, input);
     }
 
-    chatHandleSubmit(e as React.FormEvent<HTMLFormElement>);
+    chatHandleSubmit(e as React.FormEvent<HTMLFormElement>, {
+      body: { conversationId: convId, system: SYSTEM_PROMPT },
+    });
   };
 
   const handleNewChat = useCallback(() => {
+    conversationIdRef.current = undefined;
     setMessages([]);
     setInput("");
     setActiveConversationId(undefined);
@@ -118,7 +127,8 @@ export default function ChatPage() {
     setConversations((prev) => prev.filter((c) => c.id !== id));
 
     // If the deleted chat was open, reset to a fresh state
-    if (activeConversationId === id) {
+    if (conversationIdRef.current === id) {
+      conversationIdRef.current = undefined;
       setMessages([]);
       setInput("");
       setActiveConversationId(undefined);
@@ -131,26 +141,21 @@ export default function ChatPage() {
       // Conversation may not have been persisted yet; safe to ignore
       console.error("Failed to delete conversation:", err);
     }
-  }, [activeConversationId, setMessages, setInput]);
+  }, [setMessages, setInput]);
 
   // Handle suggestion button clicks from empty state
   const handleSendSuggestion = useCallback((text: string) => {
-    // Create a new conversation
-    const newConvId = Date.now().toString();
-    setActiveConversationId(newConvId);
-    const newConv: Conversation = {
-      id: newConvId,
-      title: text.substring(0, 40),
-      timestamp: new Date().toLocaleDateString(),
-    };
-    setConversations((prev) => [newConv, ...prev]);
-
-    // Use append to programmatically send the message
-    append({ role: "user", content: text });
-  }, [append, setConversations]);
+    const convId = Date.now().toString();
+    openConversation(convId, text);
+    append(
+      { role: "user", content: text },
+      { body: { conversationId: convId, system: SYSTEM_PROMPT } }
+    );
+  }, [append, openConversation]);
 
   // Load messages when switching to an existing conversation
   const handleSelectConversation = useCallback(async (id: string) => {
+    conversationIdRef.current = id;
     setActiveConversationId(id);
     setRagSources([]);
     try {

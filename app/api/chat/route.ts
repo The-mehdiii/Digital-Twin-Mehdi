@@ -125,14 +125,15 @@ export async function POST(request: NextRequest) {
 
     // Stream response — with agent tools + multi-step tool calling
     const result = streamText({
-      model: groq("llama-3.3-70b-versatile") as any,
+      // llama-3.3-70b-versatile was shut down for developer plans on 16 Aug 2026.
+      model: groq("openai/gpt-oss-120b"),
       system: enhancedSystemPrompt,
       messages: [
         ...chatHistory,
         { role: "user", content: lastUserMessage.content },
       ],
       temperature: 0.7,
-      maxTokens: 1024,
+      maxTokens: 2048,
       tools: buildTools(userId),
       maxSteps: 4,
       onFinish: async ({ text }) => {
@@ -146,7 +147,13 @@ export async function POST(request: NextRequest) {
     });
 
     // Return streaming response; attach sources as a custom header so the UI can display them
-    const response = result.toDataStreamResponse();
+    const response = result.toDataStreamResponse({
+      getErrorMessage: (error) => {
+        console.error("Chat stream error:", error);
+        if (error instanceof Error && error.message) return error.message.slice(0, 180);
+        return ERROR_MESSAGES.API_ERROR;
+      },
+    });
     const headers = new Headers(response.headers);
     getRateLimitHeaders(rateLimitResult);
     if (ragSources.length > 0) {

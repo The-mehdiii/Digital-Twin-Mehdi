@@ -5,12 +5,40 @@ import remarkGfm from "remark-gfm";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { oneDark } from "react-syntax-highlighter/dist/esm/styles/prism";
 import { User, Bot, Copy, Check } from "lucide-react";
-import { useState } from "react";
+import { Component, useState, type ReactNode } from "react";
 
 interface Message {
   id: string;
   role: "user" | "assistant";
-  content: string;
+  content: unknown;
+}
+
+function messageText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (typeof part === "string") return part;
+        if (part && typeof part === "object" && "text" in part && typeof part.text === "string") {
+          return part.text;
+        }
+        return "";
+      })
+      .join("");
+  }
+  return "";
+}
+
+class RenderBoundary extends Component<{ children: ReactNode; fallback: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    return this.state.failed ? this.props.fallback : this.props.children;
+  }
 }
 
 export interface ChatMessageProps {
@@ -18,14 +46,40 @@ export interface ChatMessageProps {
 }
 
 // Code block component with copy button
+function PlainCode({ language, children }: { language: string; children: string }) {
+  return (
+    <pre style={{
+      margin: "0 0 0.75em",
+      padding: "0.9em 1em",
+      overflow: "auto",
+      borderRadius: 8,
+      background: "#1e1e1e",
+      border: "1px solid rgba(6, 182, 212, 0.2)",
+      fontSize: "0.85em",
+      lineHeight: 1.5,
+    }}>
+      {language ? <div style={{ color: "#67e8f9", fontSize: "0.8em", marginBottom: 8 }}>{language}</div> : null}
+      <code>{children}</code>
+    </pre>
+  );
+}
+
 function CodeBlock({ language, children }: { language: string; children: string }) {
   const [copied, setCopied] = useState(false);
+  const lineCount = children.split("\n").length;
+  // Prism walks the whole token tree. Huge minified payloads (and unknown
+  // languages) throw inside the highlighter and take down the chat view.
+  const highlight = Boolean(language) && children.length <= 12000 && lineCount <= 400;
 
   const handleCopy = async () => {
     await navigator.clipboard.writeText(children);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
+
+  if (!highlight) {
+    return <PlainCode language={language}>{children}</PlainCode>;
+  }
 
   return (
     <div style={{ position: "relative", marginBottom: "0.75em" }}>
@@ -70,31 +124,34 @@ function CodeBlock({ language, children }: { language: string; children: string 
           {copied ? "Copied!" : "Copy"}
         </button>
       </div>
-      <SyntaxHighlighter
-        language={language || "text"}
-        style={oneDark}
-        customStyle={{
-          margin: 0,
-          borderRadius: "0 0 8px 8px",
-          border: "1px solid rgba(6, 182, 212, 0.2)",
-          borderTop: "none",
-          fontSize: "0.85em",
-        }}
-        showLineNumbers={children.split("\n").length > 3}
-        lineNumberStyle={{ 
-          color: "#4b5563",
-          paddingRight: "1em",
-          minWidth: "2.5em",
-        }}
-      >
-        {children}
-      </SyntaxHighlighter>
+      <RenderBoundary fallback={<PlainCode language={language}>{children}</PlainCode>}>
+        <SyntaxHighlighter
+          language={language}
+          style={oneDark}
+          customStyle={{
+            margin: 0,
+            borderRadius: "0 0 8px 8px",
+            border: "1px solid rgba(6, 182, 212, 0.2)",
+            borderTop: "none",
+            fontSize: "0.85em",
+          }}
+          showLineNumbers={lineCount > 3 && lineCount <= 200}
+          lineNumberStyle={{
+            color: "#4b5563",
+            paddingRight: "1em",
+            minWidth: "2.5em",
+          }}
+        >
+          {children}
+        </SyntaxHighlighter>
+      </RenderBoundary>
     </div>
   );
 }
 
 export function ChatMessage({ message }: ChatMessageProps) {
   const isUser = message.role === "user";
+  const text = messageText(message.content);
 
   return (
     <div className={`message ${isUser ? "user" : "assistant"}`}>
@@ -114,9 +171,10 @@ export function ChatMessage({ message }: ChatMessageProps) {
       </div>
       <div className="message-bubble">
         {isUser ? (
-          message.content
+          text
         ) : (
           <div className="markdown-content">
+            <RenderBoundary fallback={<PlainCode language="">{text}</PlainCode>}>
             <ReactMarkdown
               remarkPlugins={[remarkGfm]}
               components={{
@@ -191,8 +249,9 @@ export function ChatMessage({ message }: ChatMessageProps) {
                 ),
               }}
             >
-              {message.content}
+              {text}
             </ReactMarkdown>
+            </RenderBoundary>
           </div>
         )}
       </div>
